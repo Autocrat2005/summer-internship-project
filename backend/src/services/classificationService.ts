@@ -7,42 +7,46 @@ type ElevationResponse = {
   elevation?: number[]
 }
 
+// Shortcut for the MVP: big Indian cities are treated as built-up by name, because the
+// climate-based rules below can't tell a city from the farmland around it.
+const KNOWN_CITIES = [
+  'delhi', 'mumbai', 'kolkata', 'chennai', 'bengaluru', 'bangalore', 'hyderabad', 'pune',
+  'ahmedabad', 'surat', 'jaipur', 'lucknow', 'kanpur', 'nagpur', 'indore', 'bhopal', 'patna',
+  'chandigarh', 'gurugram', 'gurgaon', 'noida', 'ghaziabad', 'faridabad', 'ludhiana',
+]
+
 export async function classifyLocation(
   location: LocationResult,
   climate: ClimateResult,
 ): Promise<ClassificationResult> {
-  const elevationMeters = await getElevation(location)
-  const landCoverCode = estimateLandCoverCode(location, climate, elevationMeters)
+  const elevationMeters = location.elevation ?? (await getElevation(location))
+  const rainfall = climate.normals.annualRainfall
+  const landCoverCode = estimateLandCoverCode(location, rainfall, elevationMeters)
   const landCoverLabel = getLandCoverLabel(landCoverCode)
-  const regionType = getRegionType(elevationMeters, climate, landCoverCode)
+  const regionType = getRegionType(elevationMeters, rainfall, landCoverCode)
   const urbanRural = getUrbanRural(location, landCoverCode)
-  const confidence = getConfidence(location, climate, elevationMeters, landCoverCode)
-  const ndviProxy = getNdviProxy(landCoverCode, climate)
 
   const result: ClassificationResult = {
-    source: 'ESA WorldCover-informed rule engine + Open-Meteo elevation',
+    source: 'Rule engine on ESA WorldCover classes, NASA POWER normals and elevation',
     landCoverCode,
     landCoverLabel,
     regionType,
     urbanRural,
     elevationMeters,
-    confidence,
-    ndviProxy,
-    explanation: `${landCoverLabel} classified as ${regionType.toLowerCase()} with ${urbanRural.toLowerCase()} settlement characteristics.`,
+    confidence: getConfidence(location, climate, elevationMeters, landCoverCode),
+    ndviProxy: getNdviProxy(landCoverCode, rainfall),
+    explanation: `${landCoverLabel} on ${withArticle(regionType.toLowerCase())}, ${urbanRural.toLowerCase()} setting.`,
   }
 
   await persistClassification(result)
   return result
 }
 
-async function getElevation(coordinates: Coordinates) {
-  const params = new URLSearchParams({
-    latitude: String(coordinates.latitude),
-    longitude: String(coordinates.longitude),
-  })
+async function getElevation({ latitude, longitude }: Coordinates) {
+  const params = new URLSearchParams({ latitude: String(latitude), longitude: String(longitude) })
 
   try {
-    const data = await fetchJson<ElevationResponse>(`https://api.open-meteo.com/v1/elevation?${params.toString()}`, {
+    const data = await fetchJson<ElevationResponse>(`https://api.open-meteo.com/v1/elevation?${params}`, {
       timeoutMs: 7000,
     })
     const elevation = data.elevation?.[0]
@@ -52,35 +56,34 @@ async function getElevation(coordinates: Coordinates) {
   }
 }
 
-function estimateLandCoverCode(location: LocationResult, climate: ClimateResult, elevation: number | null) {
-  const name = location.name.toLowerCase()
-  const rainfall = climate.rainfall ?? 80
-  const temp = climate.temperature ?? 26
-
-  if (name.includes('delhi') || name.includes('mumbai') || name.includes('kolkata')) return 50
-  if (rainfall > 145 && temp > 24) return 40
-  if (rainfall > 170) return 90
-  if (elevation !== null && elevation > 1600) return 30
-  if (rainfall < 35 && temp > 28) return 60
-  if (rainfall > 95) return 40
-  return 30
+export function isKnownCity(name: string) {
+  const words = name.toLowerCase().split(/[^a-z]+/)
+  return KNOWN_CITIES.some((city) => words.includes(city))
 }
 
-function getRegionType(elevation: number | null, climate: ClimateResult, landCoverCode: number) {
-  const rainfall = climate.rainfall ?? 80
+// Rules are checked top to bottom and the first match wins. Rainfall is the long-term
+// yearly total in mm; most farmland in the Indian plains gets roughly 550 to 2,500 mm.
+export function estimateLandCoverCode(location: LocationResult, rainfall: number, elevation: number | null) {
+  if (isKnownCity(location.name)) return 50 // Built-up
+  if (rainfall < 300) return 60 // Bare / sparse vegetation (arid)
+  if (elevation !== null && elevation > 1600) return rainfall > 1000 ? 10 : 30 // wet slopes: trees, dry: grass
+  if (rainfall < 550) return 20 // Shrubland (semi-arid)
+  if (rainfall > 2500) return 10 // Tree cover (very wet)
+  return 40 // Cropland
+}
 
+export function getRegionType(elevation: number | null, rainfall: number, landCoverCode: number) {
   if (elevation !== null && elevation > 1600) return 'Mountain'
   if (elevation !== null && elevation > 650) return 'Plateau'
-  if (landCoverCode === 60 || rainfall < 35) return 'Desert / dryland'
-  if (landCoverCode === 90 || rainfall > 150) return 'Riverine plain'
+  if (landCoverCode === 60 || rainfall < 300) return 'Desert / dryland'
+  if (rainfall < 550) return 'Semi-arid plain'
+  if (landCoverCode === 90 || rainfall > 1500) return 'Riverine plain'
   return 'Alluvial plain'
 }
 
 function getUrbanRural(location: LocationResult, landCoverCode: number) {
-  const name = location.name.toLowerCase()
-
   if (landCoverCode === 50) return 'Urban'
-  if (name.includes('basin') || name.includes('aoi')) return 'Rural'
+  if (location.source === 'coordinates') return 'Rural'
   return landCoverCode === 40 ? 'Peri-urban / agricultural' : 'Rural'
 }
 
@@ -92,13 +95,15 @@ function getConfidence(
 ) {
   let confidence = 68
   if (location.source !== 'coordinates') confidence += 8
-  if (climate.source.includes('Open-Meteo')) confidence += 10
+  if (climate.normals.source === 'NASA POWER') confidence += 10
+  else if (climate.normals.source.startsWith('Saved')) confidence += 6
   if (elevation !== null) confidence += 7
   if ([40, 50, 90].includes(landCoverCode)) confidence += 5
   return Math.min(94, confidence)
 }
 
-function getNdviProxy(landCoverCode: number, climate: ClimateResult) {
+// Not a real NDVI: a typical value for the land-cover class, nudged by how wet the place is.
+export function getNdviProxy(landCoverCode: number, rainfall: number) {
   const baseByClass: Record<number, number> = {
     10: 0.78,
     20: 0.44,
@@ -109,8 +114,12 @@ function getNdviProxy(landCoverCode: number, climate: ClimateResult) {
     80: 0.08,
     90: 0.72,
   }
-  const rainfallBoost = Math.min(0.12, Math.max(-0.08, ((climate.rainfall ?? 80) - 80) / 1000))
-  return Math.round(((baseByClass[landCoverCode] ?? 0.42) + rainfallBoost) * 100) / 100
+  const rainfallNudge = Math.min(0.12, Math.max(-0.08, (rainfall - 800) / 10000))
+  return Math.round(((baseByClass[landCoverCode] ?? 0.42) + rainfallNudge) * 100) / 100
+}
+
+function withArticle(phrase: string) {
+  return /^[aeiou]/.test(phrase) ? `an ${phrase}` : `a ${phrase}`
 }
 
 async function persistClassification(result: ClassificationResult) {

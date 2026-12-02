@@ -4,6 +4,7 @@ export type LocationResult = {
   longitude: number
   country?: string
   adminRegion?: string
+  elevation?: number
   source: string
 }
 
@@ -16,12 +17,40 @@ export type SatelliteScene = {
   previewUrl?: string
 }
 
+export type ClimateHistoryPoint = {
+  label: string
+  temperature: number | null
+  rainfall: number | null
+  humidity: number | null
+}
+
+export type Disaster = {
+  name: string
+  type: string
+  year?: number
+  severity: 'Low' | 'Medium' | 'High'
+  reason: string
+  source: string
+  latitude?: number
+  longitude?: number
+  distanceKm?: number
+}
+
+export type Crop = {
+  cropName: string
+  season: string
+  score: number
+  suitable: boolean
+  reasons: string[]
+}
+
 export type DashboardReport = {
   generatedAt: string
   query: string
   location: LocationResult
   satellite: {
     source: string
+    imageDate: string
     gibs: {
       service: string
       layer: string
@@ -45,37 +74,34 @@ export type DashboardReport = {
   }
   climate: {
     source: string
+    currentSource: string | null
+    observedAt: string | null
     temperature: number | null
     humidity: number | null
-    rainfall: number | null
+    precipitation: number | null
     pressure: number | null
     windSpeed: number | null
-    warmingIndex: number
-    history: { label: string; temperature: number | null; rainfall: number | null }[]
+    normals: {
+      source: string
+      annualRainfall: number
+      annualMeanTemperature: number
+      month: string
+      monthTemperature: number
+      monthRainfall: number
+      monthHumidity: number | null
+    }
+    anomaly: number | null
+    history: ClimateHistoryPoint[]
   }
   farming: {
     source: string
     suitable: boolean
     score: number
-    recommendations: {
-      cropName: string
-      season: string
-      score: number
-      suitable: boolean
-      reasons: string[]
-    }[]
+    month: string
+    recommendations: Crop[]
     reasons: string[]
   }
-  disasters: {
-    name: string
-    type: string
-    year?: number
-    severity: 'Low' | 'Medium' | 'High'
-    reason: string
-    source: string
-    latitude?: number
-    longitude?: number
-  }[]
+  disasters: Disaster[]
   explanation: {
     summary: string
     farming: string
@@ -85,22 +111,15 @@ export type DashboardReport = {
   cached: boolean
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:4000/api'
+// Same origin by default: Vercel serves the API under /api, and `npm run dev` proxies it.
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api'
 
-export async function getReport(query: string) {
-  return request<DashboardReport>(`/report?query=${encodeURIComponent(query)}`)
+export async function getReport(query: string, signal?: AbortSignal) {
+  return request<DashboardReport>(`/report?query=${encodeURIComponent(query)}`, signal)
 }
 
-export async function getGeocode(query: string) {
-  return request<LocationResult>(`/geocode?query=${encodeURIComponent(query)}`)
-}
-
-export async function getClimate(latitude: number, longitude: number) {
-  return request<DashboardReport['climate']>(`/climate?lat=${latitude}&lon=${longitude}`)
-}
-
-async function request<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`)
+async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, { signal })
 
   if (!response.ok) {
     const payload = await response.json().catch(() => null)

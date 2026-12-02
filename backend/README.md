@@ -30,8 +30,8 @@ npm run db:seed
 
 ## Deploy Notes
 
-- Render root directory: `backend`
-- Build command: `npm install && npm run build`
-- Start command: `npm run start`
-- Add `DATABASE_URL` from Neon.
-- Add `FRONTEND_ORIGIN` with the deployed Vercel frontend origin.
+- Vercel (current): the root `vercel.json` builds this folder and serves it through `api/index.js`.
+- Render (alternative): root directory `backend`, build `npm install && npm run build`,
+  start `npm run start` (runs `dist/src/server.js`).
+- Optional `DATABASE_URL` (for example from Neon), then `npm run db:migrate` and `npm run db:seed`.
+- `FRONTEND_ORIGIN` is only needed when the dashboard is served from a different domain.

@@ -1,367 +1,583 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { getReport, type DashboardReport, type Disaster } from './api'
+import { MapView, hazardKey } from './components/MapView'
+import { NormalsChart } from './components/NormalsChart'
 import {
-  AlertTriangle,
-  BarChart3,
-  CloudRain,
-  Database,
-  Globe2,
-  Layers3,
-  Eye,
-  EyeOff,
-  Loader2,
-  MapPin,
-  Radar,
-  Satellite,
-  Search,
-  Sprout,
-  ThermometerSun,
-} from 'lucide-react'
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
-import { getReport, type DashboardReport } from './api'
+  WORLDCOVER_COLOURS,
+  formatCoordinates,
+  formatDate,
+  formatDateTime,
+  formatNumber,
+  formatTime,
+  missionName,
+  withUnit,
+} from './format'
 
-const pipeline = ['Location', 'Satellite', 'Classify', 'Climate', 'Farming', 'Disaster', 'Report']
+const DEFAULT_PLACE = 'Kurukshetra'
+const EXAMPLES = ['Kurukshetra', 'Delhi', '26.8, 83.4']
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+type Focus = { latitude: number; longitude: number; key: string }
+
+function queryFromUrl() {
+  return new URLSearchParams(window.location.search).get('q')?.trim() || DEFAULT_PLACE
+}
 
 function App() {
-  const [query, setQuery] = useState('Kurukshetra')
+  const [query, setQuery] = useState(queryFromUrl)
   const [report, setReport] = useState<DashboardReport | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState<string | null>(null)
+  const [error, setError] = useState<{ query: string; message: string } | null>(null)
+  const [focus, setFocus] = useState<Focus | null>(null)
+  const controllerRef = useRef<AbortController | null>(null)
 
-  async function loadReport(nextQuery: string) {
-    setLoading(true)
+  const load = useCallback(async (place: string) => {
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    setPending(place)
     setError(null)
 
     try {
-      setReport(await getReport(nextQuery))
+      const next = await getReport(place, controller.signal)
+      setReport(next)
+      setFocus(null)
+      document.title = `${next.location.name} · TerraScope`
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load report')
+      if (controller.signal.aborted) return
+      setError({ query: place, message: err instanceof Error ? err.message : 'Something went wrong' })
     } finally {
-      setLoading(false)
+      if (controllerRef.current === controller) setPending(null)
     }
-  }
-
-  useEffect(() => {
-    void loadReport('Kurukshetra')
   }, [])
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    void loadReport(query)
+  // The place comes from ?q= so a link like /?q=Delhi opens straight to Delhi.
+  useEffect(() => {
+    void load(queryFromUrl())
+
+    const onPopState = () => {
+      const place = queryFromUrl()
+      setQuery(place)
+      void load(place)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [load])
+
+  function search(place: string) {
+    const trimmed = place.trim()
+    if (!trimmed) return
+    setQuery(trimmed)
+    const url = new URL(window.location.href)
+    url.searchParams.set('q', trimmed)
+    window.history.pushState(null, '', url)
+    void load(trimmed)
   }
-
-  const maxRainfall = useMemo(
-    () => Math.max(1, ...(report?.climate.history.map((point) => point.rainfall ?? 0) ?? [1])),
-    [report],
-  )
-
-  return (
-    <main className="app-shell">
-      <aside className="side-rail" aria-label="Global navigation">
-        <div className="brand">
-          <div className="brand-mark">
-            <Globe2 size={22} aria-hidden="true" />
-          </div>
-          <div>
-            <span>Global Type UI</span>
-            <strong>TerraScope</strong>
-          </div>
-        </div>
-
-        <nav className="rail-nav" aria-label="Dashboard sections">
-          <a href="#overview" className="active">
-            <BarChart3 size={18} aria-hidden="true" />
-            Overview
-          </a>
-          <a href="#satellite">
-            <Satellite size={18} aria-hidden="true" />
-            Satellite
-          </a>
-          <a href="#farming">
-            <Sprout size={18} aria-hidden="true" />
-            Farming
-          </a>
-          <a href="#disasters">
-            <AlertTriangle size={18} aria-hidden="true" />
-            Risk
-          </a>
-        </nav>
-
-        <div className="rail-card">
-          <span>System status</span>
-          <strong>{loading ? 'Processing AOI' : error ? 'Attention required' : 'Report online'}</strong>
-          <p>{report?.cached ? 'Loaded from report cache.' : 'Live pipeline ready for no-key public datasets.'}</p>
-        </div>
-      </aside>
-
-      <section className="workspace">
-        <header className="hero-bar">
-          <div>
-            <p className="kicker">Geospatial Intelligence MVP</p>
-            <h1>Earth observation analytics, reduced to its sharpest signal.</h1>
-          </div>
-
-          <form className="search-panel" onSubmit={handleSubmit}>
-            <Search size={18} aria-hidden="true" />
-            <input
-              aria-label="Search location"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Delhi, Kurukshetra, or 26.8, 83.4"
-            />
-            <button type="submit" disabled={loading}>
-              {loading ? <Loader2 size={17} aria-hidden="true" /> : 'Analyze'}
-            </button>
-          </form>
-        </header>
-
-        <section className="pipeline" aria-label="Analysis pipeline">
-          {pipeline.map((item, index) => (
-            <div className="pipeline-item" key={item}>
-              <span>{String(index + 1).padStart(2, '0')}</span>
-              <strong>{item}</strong>
-            </div>
-          ))}
-        </section>
-
-        {error && (
-          <section className="error-banner" role="alert">
-            <AlertTriangle size={19} aria-hidden="true" />
-            <div>
-              <strong>Backend report failed</strong>
-              <p>{error}. Start the backend with `npm --prefix backend run dev` and retry.</p>
-            </div>
-          </section>
-        )}
-
-        {loading && !report ? <SkeletonDashboard /> : report && <Dashboard report={report} maxRainfall={maxRainfall} />}
-      </section>
-    </main>
-  )
-}
-
-function Dashboard({ report, maxRainfall }: { report: DashboardReport; maxRainfall: number }) {
-  const [payloadVisible, setPayloadVisible] = useState(true)
-  const [payloadMode, setPayloadMode] = useState<'compact' | 'full'>('compact')
-  const topCrop = report.farming.recommendations[0]
-  const topDisaster = report.disasters[0]
-  const payload = payloadMode === 'compact' ? compactReport(report) : report
 
   return (
     <>
-      {report.warnings.length > 0 && (
-        <section className="warning-strip">
-          {report.warnings.map((warning) => (
-            <span key={`${warning.service}-${warning.message}`}>
-              {warning.service}: {warning.message}
-            </span>
-          ))}
-        </section>
-      )}
-
-      <section className="dashboard-grid" id="overview">
-        <article className="map-panel" id="satellite">
-          <div className="panel-head">
-            <div>
-              <p className="kicker">Selected AOI</p>
-              <h2>{report.location.name}</h2>
-            </div>
-            <DataBadge label={`${report.classification.confidence}% confidence`} />
-          </div>
-
-          <div
-            className="satellite-view"
-            role="img"
-            aria-label={`Satellite view for ${report.location.name}`}
-            style={{ backgroundImage: `linear-gradient(rgba(10, 10, 10, .08), rgba(10, 10, 10, .55)), url("${report.satellite.gibs.previewUrl}")` }}
+      <header className="topbar">
+        <div className="topbar-inner">
+          <a
+            className="wordmark"
+            href="/"
+            onClick={(event) => {
+              event.preventDefault()
+              search(DEFAULT_PLACE)
+            }}
           >
-            <div className="scan" />
-            <div className="target-ring" />
-            <div className="target-dot" />
-            <span className="map-label">
-              <MapPin size={15} aria-hidden="true" />
-              {report.location.latitude.toFixed(3)}, {report.location.longitude.toFixed(3)}
-            </span>
-            <span className="source-pill">
-              <Layers3 size={15} aria-hidden="true" />
-              {report.satellite.gibs.layer}
-            </span>
-          </div>
-
-          <div className="fact-grid">
-            <Fact label="Land cover" value={report.classification.landCoverLabel} />
-            <Fact label="Region" value={report.classification.regionType} />
-            <Fact label="Settlement" value={report.classification.urbanRural} />
-            <Fact label="Elevation" value={formatNullable(report.classification.elevationMeters, 'm')} />
-          </div>
-        </article>
-
-        <aside className="signal-stack">
-          <SignalCard icon={<ThermometerSun size={21} />} label="Temperature" value={formatNullable(report.climate.temperature, 'C')} />
-          <SignalCard icon={<CloudRain size={21} />} label="Rainfall" value={formatNullable(report.climate.rainfall, 'mm')} />
-          <SignalCard icon={<Radar size={21} />} label="NDVI proxy" value={report.classification.ndviProxy.toFixed(2)} />
-        </aside>
-      </section>
-
-      <section className="analytics-grid">
-        <article className="panel climate-panel">
-          <div className="panel-head">
-            <div>
-              <p className="kicker">Climate</p>
-              <h2>Weather and historical signal</h2>
-            </div>
-            <DataBadge label={report.climate.source} />
-          </div>
-
-          <div className="fact-grid compact">
-            <Fact label="Humidity" value={formatNullable(report.climate.humidity, '%')} />
-            <Fact label="Pressure" value={formatNullable(report.climate.pressure, 'hPa')} />
-            <Fact label="Wind" value={formatNullable(report.climate.windSpeed, 'km/h')} />
-            <Fact label="Warming" value={`+${report.climate.warmingIndex} C`} />
-          </div>
-
-          <div className="bar-chart" aria-label="Historical rainfall">
-            {report.climate.history.slice(0, 12).map((point) => (
-              <div className="bar-cell" key={point.label}>
-                <div className="bar" style={{ height: `${((point.rainfall ?? 0) / maxRainfall) * 100}%` }} />
-                <span>{point.label}</span>
-              </div>
-            ))}
-          </div>
-        </article>
-
-        <article className="panel crop-panel" id="farming">
-          <div className="panel-head">
-            <div>
-              <p className="kicker">Farming</p>
-              <h2>{report.farming.suitable ? 'Suitable' : 'Limited'} crop window</h2>
-            </div>
-            <DataBadge label={`${report.farming.score}/100`} />
-          </div>
-
-          <div className="crop-list">
-            {report.farming.recommendations.map((crop) => (
-              <div className="crop-card" key={crop.cropName}>
-                <strong>{crop.cropName}</strong>
-                <span>{crop.season}</span>
-                <meter min="0" max="100" value={crop.score} />
-              </div>
-            ))}
-          </div>
-          <p className="body-copy">{topCrop?.reasons[0] ?? report.explanation.farming}</p>
-        </article>
-
-        <article className="panel disaster-panel" id="disasters">
-          <div className="panel-head">
-            <div>
-              <p className="kicker">Risk</p>
-              <h2>{topDisaster ? topDisaster.name : 'No nearby event'}</h2>
-            </div>
-            <DataBadge label={topDisaster?.severity ?? 'Low'} tone="red" />
-          </div>
-
-          <div className="timeline">
-            {report.disasters.length ? (
-              report.disasters.slice(0, 4).map((event) => (
-                <div className="timeline-item" key={`${event.source}-${event.name}-${event.year ?? 'na'}`}>
-                  <span>{event.year ?? 'Live'}</span>
-                  <strong>{event.type}</strong>
-                  <p>{event.reason}</p>
-                </div>
-              ))
-            ) : (
-              <p className="body-copy">No disaster signal found in the configured public and seeded datasets.</p>
-            )}
-          </div>
-        </article>
-
-        <article className={`panel report-panel${payloadVisible ? '' : ' report-panel-collapsed'}`}>
-          <div className="panel-head">
-            <div>
-              <p className="kicker">Dashboard API</p>
-              <h2>Unified report payload</h2>
-            </div>
-            <div className="panel-actions">
-              {payloadVisible && (
-                <button
-                  type="button"
-                  className="panel-action"
-                  aria-pressed={payloadMode === 'full'}
-                  onClick={() => setPayloadMode((mode) => (mode === 'compact' ? 'full' : 'compact'))}
+            TerraScope
+          </a>
+          <form
+            className="search"
+            role="search"
+            onSubmit={(event) => {
+              event.preventDefault()
+              search(query)
+            }}
+          >
+            <label htmlFor="place" className="visually-hidden">
+              Place name or coordinates
+            </label>
+            <input
+              id="place"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Place name, or lat, lon"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button type="submit" disabled={pending !== null}>
+              {pending ? 'Looking…' : 'Look up'}
+            </button>
+          </form>
+          <p className="examples">
+            Try{' '}
+            {EXAMPLES.map((example, index) => (
+              <span key={example}>
+                {index > 0 && (index === EXAMPLES.length - 1 ? ' or ' : ', ')}
+                <a
+                  href={`?q=${encodeURIComponent(example)}`}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    search(example)
+                  }}
                 >
-                  <Database size={15} aria-hidden="true" />
-                  {payloadMode === 'compact' ? 'Full payload' : 'Compact view'}
-                </button>
-              )}
-              <button
-                type="button"
-                className="panel-action"
-                aria-expanded={payloadVisible}
-                aria-controls="dashboard-api-payload"
-                onClick={() => setPayloadVisible((visible) => !visible)}
-              >
-                {payloadVisible ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-                {payloadVisible ? 'Hide payload' : 'Show payload'}
-              </button>
-            </div>
-          </div>
+                  {example}
+                </a>
+              </span>
+            ))}
+          </p>
+        </div>
+      </header>
 
-          {payloadVisible && (
-            <pre id="dashboard-api-payload">{JSON.stringify(payload, null, 2)}</pre>
-          )}
-        </article>
-      </section>
+      <main className="page">
+        <p className="visually-hidden" role="status" aria-live="polite">
+          {pending ? `Looking up ${pending}…` : ''}
+        </p>
+
+        {error && (
+          <div className="error" role="alert">
+            <p>
+              <strong>Couldn't look up “{error.query}”.</strong> {error.message.replace(/\.$/, '')}.
+            </p>
+            <p>
+              Check the spelling, or type coordinates such as <code>29.97, 76.88</code>.
+            </p>
+          </div>
+        )}
+
+        {report ? (
+          <Report report={report} busy={pending !== null} focus={focus} onFocus={setFocus} />
+        ) : (
+          !error && <p className="first-load">Loading {query}…</p>
+        )}
+      </main>
+
+      <footer className="footer">
+        <div className="footer-inner">
+          <p>
+            TerraScope is a summer internship project by Yash Shukla and Lokesh (2026).{' '}
+            <a href="https://github.com/Autocrat2005/summer-internship-project">Source code on GitHub</a>.
+          </p>
+          <p className="credits">
+            Data from Open-Meteo, MET Norway, NASA POWER, NASA GIBS, Element 84 Earth Search (Copernicus Sentinel-2,
+            USGS Landsat), NASA EONET, USGS and GDACS. Land-cover classes follow ESA WorldCover. Maps © OpenStreetMap
+            contributors and Sentinel-2 cloudless by EOX.
+          </p>
+        </div>
+      </footer>
     </>
   )
 }
 
-function SkeletonDashboard() {
-  return (
-    <section className="skeleton-grid" aria-label="Loading dashboard">
-      {Array.from({ length: 6 }).map((_, index) => (
-        <div className="skeleton-card" key={index} />
-      ))}
-    </section>
-  )
-}
+function Report({
+  report,
+  busy,
+  focus,
+  onFocus,
+}: {
+  report: DashboardReport
+  busy: boolean
+  focus: Focus | null
+  onFocus: (focus: Focus) => void
+}) {
+  const { location, classification: land, climate, farming, disasters, satellite } = report
+  const where = [location.adminRegion, location.country].filter(Boolean).join(', ')
+  const elevation = land.elevationMeters ?? location.elevation ?? null
 
-function SignalCard({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
   return (
-    <article className="signal-card">
-      <div>{icon}</div>
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </article>
-  )
-}
+    <div className={busy ? 'report is-busy' : 'report'}>
+      <section className="overview">
+        <div className="map-wrap">
+          <MapView
+            name={location.name}
+            latitude={location.latitude}
+            longitude={location.longitude}
+            disasters={disasters}
+            gibsTileTemplate={satellite.gibs.tileTemplate}
+            gibsDate={satellite.imageDate}
+            focus={focus}
+          />
+        </div>
 
-function Fact({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="fact">
-      <span>{label}</span>
-      <strong>{value}</strong>
+        <div className="summary">
+          <h1>{location.name}</h1>
+          <p className="where">
+            {where && <>{where} · </>}
+            <span className="coords">{formatCoordinates(location.latitude, location.longitude)}</span>
+            {elevation !== null && <> · {formatNumber(elevation)} m above sea level</>}
+          </p>
+          <p className="lede">
+            {report.explanation.summary} {report.explanation.farming} {report.explanation.disaster}
+          </p>
+
+          <dl className="facts">
+            <div>
+              <dt>Land cover</dt>
+              <dd>
+                <span
+                  className="swatch"
+                  style={{ background: WORLDCOVER_COLOURS[land.landCoverCode] ?? '#ccc' }}
+                  aria-hidden="true"
+                />
+                {land.landCoverLabel} <span className="muted">ESA class {land.landCoverCode}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Terrain</dt>
+              <dd>{land.regionType}</dd>
+            </div>
+            <div>
+              <dt>Setting</dt>
+              <dd>{land.urbanRural}</dd>
+            </div>
+            <div>
+              <dt>Greenness</dt>
+              <dd>
+                NDVI about {land.ndviProxy.toFixed(2)} <span className="muted">estimated, not measured</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Confidence</dt>
+              <dd>{land.confidence}%</dd>
+            </div>
+          </dl>
+
+          <p className="stamp">
+            {report.cached ? 'From cache, first generated ' : 'Generated '}
+            {formatDateTime(report.generatedAt)}
+          </p>
+        </div>
+      </section>
+
+      {report.warnings.length > 0 && (
+        <aside className="notes" aria-label="Data notes">
+          <p>Some of this report comes from a fallback:</p>
+          <ul>
+            {report.warnings.map((warning) => (
+              <li key={`${warning.service}-${warning.message}`}>{warning.message}</li>
+            ))}
+          </ul>
+        </aside>
+      )}
+
+      <section className="two-col">
+        <WeatherNow climate={climate} />
+        <ClimateYear climate={climate} />
+      </section>
+
+      <Crops farming={farming} urbanPlace={land.urbanRural === 'Urban' ? location.name : null} />
+      <Hazards disasters={disasters} onFocus={onFocus} />
+      <Scenes scenes={satellite.scenes} />
+      <RawResponse report={report} />
     </div>
   )
 }
 
-function DataBadge({ label, tone = 'default' }: { label: string; tone?: 'default' | 'red' }) {
-  return <span className={`data-badge ${tone}`}>{label}</span>
+function WeatherNow({ climate }: { climate: DashboardReport['climate'] }) {
+  const { normals } = climate
+
+  if (!climate.currentSource || climate.temperature === null) {
+    return (
+      <div className="panel">
+        <h2>Weather now</h2>
+        <p>
+          No live reading at the moment: Open-Meteo and MET Norway both failed to answer. The rest of the report uses
+          long-term averages, so it still works.
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="panel">
+      <h2>Weather now</h2>
+      <p className="reading">{climate.temperature.toFixed(1)} °C</p>
+      <table className="kv">
+        <tbody>
+          <tr>
+            <th scope="row">Humidity</th>
+            <td>{withUnit(climate.humidity, '%', 0)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Wind</th>
+            <td>{withUnit(climate.windSpeed, 'km/h')}</td>
+          </tr>
+          <tr>
+            <th scope="row">Pressure</th>
+            <td>{withUnit(climate.pressure, 'hPa', 0)}</td>
+          </tr>
+          <tr>
+            <th scope="row">Rain, last hour</th>
+            <td>{withUnit(climate.precipitation, 'mm')}</td>
+          </tr>
+        </tbody>
+      </table>
+      {climate.anomaly !== null && (
+        <p>
+          {Math.abs(climate.anomaly) < 0.5
+            ? `Close to the ${normals.month} average of ${normals.monthTemperature} °C.`
+            : `${Math.abs(climate.anomaly).toFixed(1)} °C ${climate.anomaly > 0 ? 'above' : 'below'} the ${normals.month} average of ${normals.monthTemperature} °C (an average that includes nights).`}
+        </p>
+      )}
+      <p className="source">
+        {climate.currentSource}
+        {climate.observedAt && `, ${formatTime(climate.observedAt)}`}
+      </p>
+    </div>
+  )
 }
 
-function formatNullable(value: number | null, suffix: string) {
-  return value === null ? 'n/a' : `${value} ${suffix}`
+function ClimateYear({ climate }: { climate: DashboardReport['climate'] }) {
+  const { normals, history } = climate
+  const monthIndex = Math.max(0, MONTHS.indexOf(normals.month))
+  const monsoonRain = history.slice(5, 9).reduce((sum, point) => sum + (point.rainfall ?? 0), 0)
+  const monsoonShare = normals.annualRainfall > 0 ? Math.round((monsoonRain / normals.annualRainfall) * 100) : 0
+
+  return (
+    <div className="panel">
+      <h2>Climate through the year</h2>
+      <NormalsChart history={history} currentMonth={monthIndex} />
+      <p className="legend">
+        <span className="key key-rain" aria-hidden="true" />
+        Rain per month
+        <span className="key key-temp" aria-hidden="true" />
+        Average temperature
+      </p>
+      <p>
+        About {formatNumber(normals.annualRainfall)} mm of rain in a normal year, {monsoonShare}% of it from June to
+        September. The yearly average temperature is {normals.annualMeanTemperature} °C.
+      </p>
+      <p className="source">
+        {normals.source === 'NASA POWER' ? 'NASA POWER long-term monthly averages' : normals.source}
+      </p>
+    </div>
+  )
+}
+
+function Crops({ farming, urbanPlace }: { farming: DashboardReport['farming']; urbanPlace: string | null }) {
+  return (
+    <section className="section">
+      <div className="section-head">
+        <h2>Crops for {farming.month}</h2>
+        <p className="section-note">
+          Scored against this month's average temperature and humidity and the yearly rainfall. Irrigation isn't
+          counted, so read it as a rough guide.
+        </p>
+      </div>
+      {urbanPlace && (
+        <p className="urban-note">Most of {urbanPlace} is built-up, so these scores describe the farmland around it.</p>
+      )}
+
+      {farming.recommendations.length === 0 ? (
+        <p>No crops could be scored for this place.</p>
+      ) : (
+        <div className="table-scroll">
+          <table className="crops">
+            <thead>
+              <tr>
+                <th scope="col">Crop</th>
+                <th scope="col">Season</th>
+                <th scope="col">Score</th>
+                <th scope="col">Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              {farming.recommendations.map((crop) => (
+                <tr key={crop.cropName}>
+                  <th scope="row">{crop.cropName}</th>
+                  <td>{crop.season}</td>
+                  <td className="score-cell">
+                    <span className="score">{crop.score}</span>
+                    <span className="meter" aria-hidden="true">
+                      <span
+                        className={crop.score >= 70 ? 'ok' : crop.score >= 50 ? 'meh' : 'low'}
+                        style={{ width: `${crop.score}%` }}
+                      />
+                    </span>
+                  </td>
+                  <td>
+                    <ul className="reasons">
+                      {crop.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Hazards({ disasters, onFocus }: { disasters: Disaster[]; onFocus: (focus: Focus) => void }) {
+  function show(event: Disaster) {
+    if (event.latitude === undefined || event.longitude === undefined) return
+    onFocus({ latitude: event.latitude, longitude: event.longitude, key: hazardKey(event) })
+    document.querySelector('.map')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+
+  return (
+    <section className="section">
+      <div className="section-head">
+        <h2>Past hazards nearby</h2>
+        <p className="section-note">Nearest first. Click a row to find it on the map.</p>
+      </div>
+
+      {disasters.length === 0 ? (
+        <p>Nothing recorded nearby in the sources we check.</p>
+      ) : (
+        <div className="table-scroll">
+          <table className="hazards">
+            <thead>
+              <tr>
+                <th scope="col">Year</th>
+                <th scope="col">Event</th>
+                <th scope="col">Type</th>
+                <th scope="col" className="num">
+                  Distance
+                </th>
+                <th scope="col">Severity</th>
+                <th scope="col">Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              {disasters.map((event) => {
+                const onMap = event.latitude !== undefined && event.longitude !== undefined
+                return (
+                  <tr
+                    key={hazardKey(event)}
+                    className={onMap ? 'clickable' : undefined}
+                    tabIndex={onMap ? 0 : undefined}
+                    onClick={onMap ? () => show(event) : undefined}
+                    onKeyDown={(key) => {
+                      if (onMap && (key.key === 'Enter' || key.key === ' ')) {
+                        key.preventDefault()
+                        show(event)
+                      }
+                    }}
+                  >
+                    <td>{event.year ?? '—'}</td>
+                    <td>
+                      <span className="event-name">{event.name}</span>
+                      <span className="event-reason">{event.reason}</span>
+                    </td>
+                    <td>{event.type}</td>
+                    <td className="num">{event.distanceKm !== undefined ? `${formatNumber(event.distanceKm)} km` : '—'}</td>
+                    <td>
+                      <span className={`sev sev-${event.severity.toLowerCase()}`}>{event.severity}</span>
+                    </td>
+                    <td className="muted">{event.source === 'Seeded India MVP dataset' ? 'Our records' : event.source}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <p className="source">
+        “Our records” is a short list of past floods and droughts in north India that we added by hand (within 350 km).
+        The rest is live: USGS earthquakes of magnitude 4.5 or more (500 km, last 6 years), NASA EONET (600 km) and
+        GDACS alerts (700 km, last 12 months).
+      </p>
+    </section>
+  )
+}
+
+function Scenes({ scenes }: { scenes: DashboardReport['satellite']['scenes'] }) {
+  const withPreview = scenes.filter((scene) => scene.previewUrl)
+  const hidden = scenes.length - withPreview.length
+
+  return (
+    <section className="section">
+      <div className="section-head">
+        <h2>Recent clear satellite passes</h2>
+        <p className="section-note">Newest first, under 45% cloud, from the Earth Search catalogue.</p>
+      </div>
+
+      {withPreview.length === 0 ? (
+        <p>No recent clear Sentinel-2 image covers this point.</p>
+      ) : (
+        <ul className="scenes">
+          {withPreview.map((scene) => (
+            <li key={scene.sceneId ?? scene.previewUrl}>
+              <figure>
+                <a href={scene.previewUrl} target="_blank" rel="noreferrer">
+                  <img
+                    src={scene.previewUrl}
+                    alt={`${missionName(scene.collection)} image${scene.acquisitionDate ? ` from ${formatDate(scene.acquisitionDate)}` : ''}`}
+                    loading="lazy"
+                    width={160}
+                    height={160}
+                  />
+                </a>
+                <figcaption>
+                  {missionName(scene.collection)}
+                  {scene.acquisitionDate && `, ${formatDate(scene.acquisitionDate)}`}
+                  <br />
+                  <span className="muted">
+                    {scene.cloudCover !== undefined ? `${scene.cloudCover < 1 ? '<1' : Math.round(scene.cloudCover)}% cloud` : ''}
+                  </span>
+                </figcaption>
+              </figure>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <p className="source">
+        Each thumbnail is a whole Sentinel-2 tile (about 110 km across), not just this spot.
+        {hidden > 0 &&
+          ` ${hidden} Landsat ${hidden === 1 ? 'pass was' : 'passes were'} also found, but USGS only shows those previews to logged-in users.`}
+      </p>
+    </section>
+  )
+}
+
+function RawResponse({ report }: { report: DashboardReport }) {
+  const [mode, setMode] = useState<'compact' | 'full'>('compact')
+  const payload = mode === 'compact' ? compactReport(report) : report
+
+  return (
+    <details className="raw">
+      <summary>API response (JSON)</summary>
+      <div className="raw-tools">
+        <span>Show</span>
+        <button type="button" aria-pressed={mode === 'compact'} onClick={() => setMode('compact')}>
+          main fields
+        </button>
+        <button type="button" aria-pressed={mode === 'full'} onClick={() => setMode('full')}>
+          everything
+        </button>
+        <a href={`/api/report?query=${encodeURIComponent(report.query)}`} target="_blank" rel="noreferrer">
+          open /api/report in a new tab
+        </a>
+      </div>
+      <pre>{JSON.stringify(payload, null, 2)}</pre>
+    </details>
+  )
 }
 
 function compactReport(report: DashboardReport) {
   return {
     location: report.location.name,
-    satelliteImage: report.satellite.gibs.previewUrl,
-    category: report.classification.landCoverLabel,
-    urbanRural: report.classification.urbanRural,
-    temperature: report.climate.temperature,
-    humidity: report.climate.humidity,
-    rainfall: report.climate.rainfall,
-    cropRecommendation: report.farming.recommendations.map((crop) => crop.cropName),
-    disasterHistory: report.disasters.map((event) => event.name),
+    coordinates: [report.location.latitude, report.location.longitude],
+    landCover: report.classification.landCoverLabel,
+    region: report.classification.regionType,
+    temperatureNow: report.climate.temperature,
+    annualRainfallMm: report.climate.normals.annualRainfall,
+    topCrops: report.farming.recommendations.map((crop) => `${crop.cropName} (${crop.score})`),
+    nearestHazards: report.disasters.slice(0, 3).map((event) => event.name),
     warnings: report.warnings,
+    cached: report.cached,
   }
 }
 

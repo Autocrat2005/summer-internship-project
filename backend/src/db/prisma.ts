@@ -1,7 +1,10 @@
-import { PrismaClient } from '@prisma/client'
+import type { PrismaClient } from '@prisma/client'
 import { env } from '../config/env.js'
 
-export const prisma = env.databaseEnabled ? new PrismaClient() : null
+// Prisma is only loaded when DATABASE_URL is set, so the API starts quickly without a database.
+export const prisma: PrismaClient | null = env.databaseEnabled
+  ? new (await import('@prisma/client')).PrismaClient()
+  : null
 
 export async function safeDb<T>(operation: () => Promise<T>) {
   if (!prisma) return null

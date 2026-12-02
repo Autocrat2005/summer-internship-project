@@ -35,6 +35,7 @@ type GdacsResponse = {
       alertlevel?: string
       fromdate?: string
       country?: string
+      severitydata?: { severitytext?: string }
     }
     geometry?: {
       type?: string
@@ -43,32 +44,66 @@ type GdacsResponse = {
   }[]
 }
 
+const GDACS_TYPES: Record<string, string> = {
+  EQ: 'Earthquake',
+  TC: 'Tropical cyclone',
+  FL: 'Flood',
+  VO: 'Volcano',
+  WF: 'Wildfire',
+  DR: 'Drought',
+}
+
 export async function getDisasters(coordinates: Coordinates): Promise<DisasterResult[]> {
+  return (await getDisastersWithStatus(coordinates)).events
+}
+
+// Same as getDisasters, but also says which live sources did not answer.
+export async function getDisastersWithStatus(coordinates: Coordinates) {
+  const failedSources: string[] = []
   const [seeded, eonet, earthquakes, gdacs] = await Promise.all([
     Promise.resolve(getSeededNearby(coordinates)),
-    getEonetEvents(coordinates),
-    getEarthquakes(coordinates),
-    getGdacsEvents(coordinates),
+    getEonetEvents(coordinates, failedSources),
+    getEarthquakes(coordinates, failedSources),
+    getGdacsEvents(coordinates, failedSources),
   ])
 
-  const events = [...seeded, ...gdacs, ...eonet, ...earthquakes].slice(0, 8)
+  // Nearest first, so the top event is the one most relevant to the searched place.
+  const events = [...seeded, ...gdacs, ...eonet, ...earthquakes]
+    .map((event) => withDistance(coordinates, event))
+    .sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity))
+    .slice(0, 8)
+
   await persistDisasters(events)
-  return events
+  return { events, failedSources }
+}
+
+function withDistance(origin: Coordinates, event: DisasterResult): DisasterResult {
+  if (event.latitude === undefined || event.longitude === undefined) return event
+  return {
+    ...event,
+    distanceKm: Math.round(distanceKm(origin, { latitude: event.latitude, longitude: event.longitude })),
+  }
 }
 
 function getSeededNearby(coordinates: Coordinates) {
-  return seededDisasters
-    .filter((event) => {
-      if (event.latitude === undefined || event.longitude === undefined) return false
-      return distanceKm(coordinates, { latitude: event.latitude, longitude: event.longitude }) <= 350
-    })
-    .sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
+  return seededDisasters.filter((event) => {
+    if (event.latitude === undefined || event.longitude === undefined) return false
+    return distanceKm(coordinates, { latitude: event.latitude, longitude: event.longitude }) <= 350
+  })
 }
 
-async function getEonetEvents(coordinates: Coordinates) {
+async function getEonetEvents(coordinates: Coordinates, failed: string[]) {
+  // EONET's bbox is min lon, max lat, max lon, min lat (upper-left then lower-right corner).
+  const box = [
+    coordinates.longitude - 6,
+    coordinates.latitude + 6,
+    coordinates.longitude + 6,
+    coordinates.latitude - 6,
+  ].map((value) => value.toFixed(2))
+
   try {
     const data = await fetchJson<EonetResponse>(
-      'https://eonet.gsfc.nasa.gov/api/v3/events?status=all&limit=60',
+      `https://eonet.gsfc.nasa.gov/api/v3/events?status=all&limit=50&bbox=${box.join(',')}`,
       { timeoutMs: 8000 },
     )
 
@@ -83,7 +118,8 @@ async function getEonetEvents(coordinates: Coordinates) {
 
         return [
           {
-            name: event.title,
+            // EONET titles often end in an internal id ("Wildfire in India 1034077").
+            name: event.title.replace(/\s+\d{5,}$/, ''),
             type: event.categories?.[0]?.title ?? 'Natural Event',
             year: geometry?.date ? new Date(geometry.date).getFullYear() : undefined,
             severity: 'Medium',
@@ -96,11 +132,12 @@ async function getEonetEvents(coordinates: Coordinates) {
       })
       .slice(0, 4)
   } catch {
+    failed.push('NASA EONET')
     return []
   }
 }
 
-async function getEarthquakes(coordinates: Coordinates) {
+async function getEarthquakes(coordinates: Coordinates, failed: string[]) {
   const start = new Date()
   start.setFullYear(start.getFullYear() - 6)
   const params = new URLSearchParams({
@@ -127,7 +164,8 @@ async function getEarthquakes(coordinates: Coordinates) {
       const magnitude = feature.properties?.mag ?? 0
       return [
         {
-          name: feature.properties?.title ?? 'Earthquake',
+          // USGS titles repeat the place ("M 4.6 - 3 km WSW of ..."), which the reason already shows.
+          name: magnitude ? `Magnitude ${magnitude.toFixed(1)} earthquake` : (feature.properties?.title ?? 'Earthquake'),
           type: 'Earthquake',
           year: feature.properties?.time ? new Date(feature.properties.time).getFullYear() : undefined,
           severity: magnitude >= 6 ? 'High' : 'Medium',
@@ -139,11 +177,12 @@ async function getEarthquakes(coordinates: Coordinates) {
       ]
     })
   } catch {
+    failed.push('USGS')
     return []
   }
 }
 
-async function getGdacsEvents(coordinates: Coordinates) {
+async function getGdacsEvents(coordinates: Coordinates, failed: string[]) {
   const to = new Date()
   const from = new Date()
   from.setFullYear(from.getFullYear() - 1)
@@ -166,17 +205,22 @@ async function getGdacsEvents(coordinates: Coordinates) {
         if (!point) return []
         if (distanceKm(coordinates, point) > 700) return []
 
-        const alert = feature.properties?.alertlevel?.toLowerCase()
+        const properties = feature.properties
+        const alert = properties?.alertlevel?.toLowerCase()
         const severity = alert === 'red' ? 'High' : alert === 'orange' ? 'Medium' : 'Low'
-        const date = feature.properties?.fromdate
+        const date = properties?.fromdate
+        const severityText = properties?.severitydata?.severitytext
 
         return [
           {
-            name: feature.properties?.eventname ?? feature.properties?.name ?? 'GDACS event',
-            type: feature.properties?.eventtype ?? 'Multi-hazard alert',
+            // eventname is often an empty string, so fall through with || rather than ??
+            name: properties?.eventname || properties?.name || 'GDACS event',
+            type: GDACS_TYPES[properties?.eventtype ?? ''] ?? properties?.eventtype ?? 'Multi-hazard alert',
             year: date ? new Date(date).getFullYear() : undefined,
             severity,
-            reason: `GDACS ${feature.properties?.alertlevel ?? 'alert'} alert near ${feature.properties?.country ?? 'the area'}.`,
+            reason: severityText
+              ? `${severityText} (GDACS ${alert ?? ''} alert).`
+              : `GDACS ${alert ?? ''} alert near ${properties?.country ?? 'the area'}.`,
             source: 'GDACS',
             latitude: point.latitude,
             longitude: point.longitude,
@@ -185,6 +229,7 @@ async function getGdacsEvents(coordinates: Coordinates) {
       })
       .slice(0, 4)
   } catch {
+    failed.push('GDACS')
     return []
   }
 }

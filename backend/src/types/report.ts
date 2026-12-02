@@ -7,7 +7,9 @@ export type LocationResult = Coordinates & {
   name: string
   country?: string
   adminRegion?: string
-  source: 'coordinates' | 'open-meteo' | 'seed' | 'user'
+  // Height above sea level in metres, when the geocoder or our saved data knows it.
+  elevation?: number
+  source: 'coordinates' | 'open-meteo' | 'nominatim' | 'seed' | 'user'
   raw?: unknown
 }
 
@@ -22,12 +24,16 @@ export type SatelliteSceneResult = {
 
 export type SatelliteResult = {
   source: string
+  // The day the NASA GIBS daily image is from (yesterday, UTC, so the swath is complete).
+  imageDate: string
   gibs: {
     service: string
     layer: string
     projection: string
     tileMatrixSet: string
+    // WMTS template in web-map projection (EPSG:3857) for Leaflet and other slippy maps.
     tileTemplate: string
+    // Single WMS GetMap image of a 0.36 degree box around the point (EPSG:4326, lat-first bbox).
     previewUrl: string
   }
   scenes: SatelliteSceneResult[]
@@ -35,18 +41,39 @@ export type SatelliteResult = {
 
 export type ClimateHistoryPoint = {
   label: string
+  // Long-term monthly mean, degrees C
   temperature: number | null
+  // Long-term monthly total, mm
   rainfall: number | null
+  // Long-term monthly mean relative humidity, %
+  humidity: number | null
+}
+
+export type ClimateNormals = {
+  source: string
+  annualRainfall: number
+  annualMeanTemperature: number
+  month: string
+  monthTemperature: number
+  monthRainfall: number
+  monthHumidity: number | null
 }
 
 export type ClimateResult = {
   source: string
+  // Current conditions. Any of these can be null when no weather service answered.
+  currentSource: string | null
+  observedAt: string | null
   temperature: number | null
   humidity: number | null
-  rainfall: number | null
+  // Precipitation in the last hour, mm
+  precipitation: number | null
   pressure: number | null
   windSpeed: number | null
-  warmingIndex: number
+  // Long-term averages used by the land and crop rules
+  normals: ClimateNormals
+  // Current temperature minus this month's normal, degrees C
+  anomaly: number | null
   history: ClimateHistoryPoint[]
   raw?: unknown
 }
@@ -75,6 +102,7 @@ export type FarmingResult = {
   source: string
   suitable: boolean
   score: number
+  month: string
   recommendations: CropRecommendationResult[]
   reasons: string[]
 }
@@ -88,6 +116,7 @@ export type DisasterResult = {
   source: string
   latitude?: number
   longitude?: number
+  distanceKm?: number
 }
 
 export type ReportWarnings = {

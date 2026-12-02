@@ -11,15 +11,16 @@ export function createApp() {
 
   app.use(helmet())
   app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin || env.allowedOrigins.includes(origin)) {
-          callback(null, true)
-          return
-        }
+    cors((req, callback) => {
+      const origin = req.headers.origin
+      // Allowed: no Origin (curl, Postman, same-origin GET), a listed frontend origin, or a page
+      // served from this same host (the Vercel deployment serves both the dashboard and /api).
+      if (!origin || env.allowedOrigins.includes(origin) || sameHost(origin, req.headers.host)) {
+        callback(null, { origin: true })
+        return
+      }
 
-        callback(new Error(`CORS blocked origin: ${origin}`))
-      },
+      callback(new Error(`CORS blocked origin: ${origin}`))
     }),
   )
   app.use(express.json({ limit: '1mb' }))
@@ -39,4 +40,12 @@ export function createApp() {
   app.use(errorHandler)
 
   return app
+}
+
+function sameHost(origin: string, host: string | undefined) {
+  try {
+    return host !== undefined && new URL(origin).host === host
+  } catch {
+    return false
+  }
 }

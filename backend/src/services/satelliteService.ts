@@ -1,7 +1,9 @@
 import { prisma, safeDb } from '../db/prisma.js'
 import type { Coordinates, SatelliteResult, SatelliteSceneResult } from '../types/report.js'
-import { bboxAroundPoint, roundCoordinate } from '../utils/geo.js'
+import { roundCoordinate } from '../utils/geo.js'
 import { fetchJson } from '../utils/http.js'
+
+const GIBS_LAYER = 'MODIS_Terra_CorrectedReflectance_TrueColor'
 
 type StacSearchResponse = {
   features?: {
@@ -18,45 +20,48 @@ type StacSearchResponse = {
   }[]
 }
 
-export async function getSatellite(coordinates: Coordinates): Promise<SatelliteResult> {
-  const gibs = buildGibsConfig(coordinates)
+export async function getSatellite(coordinates: Coordinates, now = new Date()): Promise<SatelliteResult> {
+  const imageDate = gibsImageDate(now)
   const scenes = await getEarthSearchScenes(coordinates)
 
   await persistScenes(scenes)
 
   return {
-    source:
-      scenes[0]?.provider === 'NASA GIBS'
-        ? 'NASA GIBS fallback (Earth Search unavailable)'
-        : 'NASA GIBS + Earth Search STAC',
-    gibs,
+    source: scenes.length ? 'NASA GIBS + Earth Search STAC' : 'NASA GIBS (no recent Earth Search scenes)',
+    imageDate,
+    gibs: buildGibsConfig(coordinates, imageDate),
     scenes,
   }
 }
 
-function buildGibsConfig({ latitude, longitude }: Coordinates) {
-  const layer = 'MODIS_Terra_CorrectedReflectance_TrueColor'
-  const date = new Date().toISOString().slice(0, 10)
-  const bbox = bboxAroundPoint({ latitude, longitude }, 0.18).join(',')
+// Yesterday in UTC: today's MODIS swaths are usually still being processed.
+export function gibsImageDate(now: Date) {
+  return new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
+export function buildGibsConfig({ latitude, longitude }: Coordinates, date: string) {
+  // WMS 1.3.0 with EPSG:4326 expects the box as min lat, min lon, max lat, max lon.
+  const half = 0.18
+  const bbox = [latitude - half, longitude - half, latitude + half, longitude + half].map(roundCoordinate).join(',')
 
   return {
-    service: 'NASA GIBS WMS',
-    layer,
-    projection: 'EPSG:4326',
-    tileMatrixSet: '250m',
-    tileTemplate:
-      'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/{layer}/default/{date}/250m/{z}/{y}/{x}.jpg',
+    service: 'NASA GIBS',
+    layer: GIBS_LAYER,
+    projection: 'EPSG:3857',
+    tileMatrixSet: 'GoogleMapsCompatible_Level9',
+    tileTemplate: `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${GIBS_LAYER}/default/${date}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`,
     previewUrl:
-      `https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0` +
-      `&LAYERS=${layer}&CRS=EPSG:4326&FORMAT=image/jpeg&WIDTH=900&HEIGHT=520&TIME=${date}&BBOX=${bbox}`,
+      'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0' +
+      `&LAYERS=${GIBS_LAYER}&CRS=EPSG:4326&FORMAT=image/jpeg&WIDTH=600&HEIGHT=600&TIME=${date}&BBOX=${bbox}`,
   }
 }
 
-async function getEarthSearchScenes(coordinates: Coordinates) {
+async function getEarthSearchScenes({ latitude, longitude }: Coordinates) {
   const body = {
     collections: ['sentinel-2-l2a', 'landsat-c2-l2'],
-    bbox: bboxAroundPoint(coordinates, 0.12),
-    limit: 5,
+    // Scenes that cover the exact point, not just a box near it.
+    intersects: { type: 'Point', coordinates: [roundCoordinate(longitude), roundCoordinate(latitude)] },
+    limit: 6,
     query: {
       'eo:cloud_cover': {
         lt: 45,
@@ -81,20 +86,16 @@ async function getEarthSearchScenes(coordinates: Coordinates) {
       sceneId: feature.id,
       acquisitionDate: feature.properties?.datetime,
       cloudCover: feature.properties?.['eo:cloud_cover'],
-      previewUrl: feature.assets?.thumbnail?.href ?? feature.assets?.rendered_preview?.href,
+      // Landsat thumbnails sit in a requester-pays S3 bucket (s3://...), which a browser can't open.
+      previewUrl: httpsOnly(feature.assets?.thumbnail?.href ?? feature.assets?.rendered_preview?.href),
     }))
   } catch {
-    return [
-      {
-        provider: 'NASA GIBS',
-        collection: 'MODIS Terra Corrected Reflectance',
-        sceneId: `gibs-${roundCoordinate(coordinates.latitude)}-${roundCoordinate(coordinates.longitude)}`,
-        acquisitionDate: new Date().toISOString(),
-        cloudCover: undefined,
-        previewUrl: buildGibsConfig(coordinates).previewUrl,
-      },
-    ]
+    return []
   }
+}
+
+function httpsOnly(href: string | undefined) {
+  return href?.startsWith('https://') ? href : undefined
 }
 
 async function persistScenes(scenes: SatelliteSceneResult[]) {

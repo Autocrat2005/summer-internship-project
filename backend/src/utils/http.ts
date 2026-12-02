@@ -7,6 +7,9 @@ export class UpstreamError extends Error {
   }
 }
 
+// MET Norway and Nominatim block anonymous clients, so we name the app and link the repo.
+export const USER_AGENT = 'TerraScope/1.0 (+https://github.com/Autocrat2005/summer-internship-project)'
+
 export async function fetchJson<T>(url: string, options: RequestInit & { timeoutMs?: number } = {}) {
   const { timeoutMs = 9000, ...requestOptions } = options
   const controller = new AbortController()
@@ -18,7 +21,7 @@ export async function fetchJson<T>(url: string, options: RequestInit & { timeout
       signal: controller.signal,
       headers: {
         accept: 'application/json',
-        'user-agent': 'geospatial-intelligence-mvp/1.0',
+        'user-agent': USER_AGENT,
         ...(requestOptions.headers ?? {}),
       },
     })
